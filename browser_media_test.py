@@ -58,6 +58,43 @@ try:
          rec.onresult({resultIndex:0,results:[Object.assign([{transcript:'pick salmon'}],{isFinal:true})]});
         }""")
         expect(page.locator('#result')).to_have_text('Opened Coral')
+        page.get_by_text('Voice timing results',exact=True).evaluate('(el)=>el.parentElement.open=true')
+        def speak(target, boundary=True):
+            page.evaluate('''([target,boundary])=>{
+              const rec=fixtureSpeech;
+              rec.onspeechstart();
+              if(boundary) rec.onspeechend();
+              rec.onresult({resultIndex:0,results:[Object.assign([{transcript:'open '+target}],{isFinal:true})]});
+            }''',[target,boundary])
+        page.locator('#voiceArm').evaluate('(el)=>el.click()')
+        speak('amber')
+        expect(page.locator('#voiceStatus')).to_contain_text('Correct.')
+        seq, con=json.loads(page.locator('#voiceReport').inner_text())
+        assert (seq['attempts'],seq['correct'],seq['speechEndToPaintMs']['n'])==(1,1,1)
+        assert con['attempts']==0
+        page.locator('#voiceArm').evaluate('(el)=>el.click()')
+        speak('amber',False)
+        expect(page.locator('#voiceStatus')).to_contain_text('Speech-end timing unavailable')
+        seq, con=json.loads(page.locator('#voiceReport').inner_text())
+        assert (con['attempts'],con['correct'],con['speechBoundaryMissing'])==(1,1,1)
+        assert con['speechEndToPaintMs']['n']==0
+        page.locator('#voiceArm').evaluate('(el)=>el.click()')
+        speak('coral')
+        expect(page.locator('#voiceStatus')).to_contain_text('wrong target')
+        assert page.locator('#result').inner_text()=='Opened Amber'
+        # Force preparation to await a fresh layout, then interrupt the plan
+        # with a new speech onset and an interim result. Neither may click.
+        page.evaluate("""() => {
+          document.getElementById('shuffle').click();
+          const rec=fixtureSpeech;
+          rec.onspeechstart();
+          rec.onspeechend();
+          rec.onresult({resultIndex:0,results:[Object.assign([{transcript:'open mint'}],{isFinal:true})]});
+          rec.onspeechstart();
+          rec.onresult({resultIndex:0,results:[Object.assign([{transcript:'open coral'}],{isFinal:false})]});
+        }""")
+        expect(page.locator('#metrics')).to_contain_text('intent changed')
+        assert page.locator('#result').inner_text()=='Opened Amber'
         page.locator('#halt').click()
         expect(page.locator('#result')).to_have_text('Stopped')
         page.locator('#share').click()
@@ -69,7 +106,7 @@ try:
         for c in report['cohorts']:
             assert c['correct']==30,report
         assert not errors,errors
-        print(json.dumps({'test':'real Chromium, live synthetic MediaStream + injected recognized speech (not live microphone or tab consent)','report':report},indent=2))
+        print(json.dumps({'test':'real Chromium, live synthetic MediaStream + injected recognized speech (not live microphone or tab consent)','voice_checks':['timed action','missing boundary','wrong target rejected','interrupted intent rejected'],'report':report},indent=2))
 finally:
     srv.terminate()
     srv.wait(timeout=5)

@@ -1,16 +1,19 @@
+import {FrameMailbox} from './frame_mailbox.mjs';
+import {speechTiming,voiceSummary} from './voice_timing.mjs';
 import {planLocalVision} from './local_model.mjs';
 import {chooseCommand,validate,stats} from './core.mjs';
 const $=id=>document.getElementById(id);
 const feed=$('feed'), canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
-let revision=0,layout=0, latest=null, active=null, pending=null, busy=false, media=null, speech=null;
+const mailbox=new FrameMailbox();
+let revision=0,layout=0, active=null, pending=null, busy=false, media=null, speech=null;
 const rows=[];
-let suite=null, speechEnd=null, frames=0, requests=0, dropped=0;
+let suite=null, voiceTrial=null, voiceSession=crypto.randomUUID(), voiceIndex=0, frames=0, requests=0, dropped=0;
 const captureTag='quickframe-'+crypto.randomUUID();
 const verifiedTab=typeof navigator.mediaDevices?.setCaptureHandleConfig==='function';
 if(verifiedTab) navigator.mediaDevices.setCaptureHandleConfig({handle:captureTag,permittedOrigins:[location.origin]});
 const clock=()=>performance.now();
 let layoutChangedAt=-Infinity;
-function bumpLayout(){layout++;layoutChangedAt=clock();latest=null;}
+function bumpLayout(){layout++;layoutChangedAt=clock();mailbox.clear();}
 const state=()=>({time:clock(),revision,layout,controls:[...$('targets').querySelectorAll('button')].map(b=>{
  const r=b.getBoundingClientRect();return {id:b.id,label:b.textContent,aliases:[b.id,'open '+b.id,'click '+b.id],rect:[r.x,r.y,r.width,r.height]};
 })});
@@ -24,9 +27,18 @@ function drawFrame(){
   image:type==='vision'?ctx.getImageData(0,0,canvas.width,canvas.height):null,
   frame:type==='openai'?canvas.toDataURL('image/jpeg',.69):null};
 }
-setInterval(()=>{if(media && $('mode').value==='concurrent') latest=drawFrame();},125);
+setInterval(()=>{if(media && $('mode').value==='concurrent') mailbox.put(drawFrame());},125);
 function log(row){
+ if(row.input==='voice-benchmark' && voiceTrial?.id!==row.attempt)return;
  rows.push(row);
+ if(row.input==='voice-benchmark' && voiceTrial?.id===row.attempt){
+  clearTimeout(voiceTrial.timeout);voiceTrial=null;voiceIndex++;
+  $('voiceStatus').textContent=row.status==='executed'
+    ? 'Correct. '+(row.speechEndToPaintMs==null?'Speech-end timing unavailable.':row.speechEndToPaintMs+' ms from browser speech end.')
+    : 'Not counted as correct: '+row.status+'.';
+  $('voiceReport').textContent=JSON.stringify(voiceSummary(rows.filter(r=>r.trial===voiceSession)),null,2);
+  voicePrompt();
+ }
  const current=rows.filter(x=>x.mode===row.mode && x.planner===row.planner);
  const s=stats(current.filter(x=>x.status==='executed').map(x=>x.latency));
  $('metrics').textContent=JSON.stringify({cohort:row.mode+'/'+row.planner,success:s,rejected:current.length-s.n,recent:rows.slice(-5)},null,2);
@@ -56,11 +68,11 @@ async function run(){
  while(pending){
  const intent=pending;pending=null;
  const token=new AbortController();active=token;
- const meta={mode:intent.mode,planner:intent.planner,input:intent.input,trial:intent.trial,expected:intent.expected};
+ const meta={mode:intent.mode,planner:intent.planner,input:intent.input,trial:intent.trial,attempt:intent.attempt,expected:intent.expected};
  try{
  if(media && clock()-layoutChangedAt<65) await delay(66-(clock()-layoutChangedAt));
- if(media && (intent.mode==='sequential'||!latest)) await nextVideoFrame();
- const frame = intent.mode==='concurrent' && latest?.type===intent.planner && latest?.layout===layout && clock()-latest.time<250 ? latest : drawFrame();
+ if(media && (intent.mode==='sequential'||!mailbox.peek())) await nextVideoFrame();
+ const frame = (intent.mode==='concurrent' ? mailbox.takeFresh({layout,type:intent.planner,now:clock()}) : null) ?? drawFrame();
  const s={...state(),...intent,time:clock(),frame:frame?.frame,image:frame?.image,view:frame?.view};
  meta.prepareMs=Math.round(s.time-intent.started);
  meta.frameAgeMs=frame ? Math.round(s.time-frame.time):null;
@@ -74,9 +86,10 @@ async function run(){
   const front = document.elementFromPoint(cmd.x,cmd.y)?.closest('#targets button');
   if(front!==target || target.id!==cmd.label){log({...meta,status:'screen point is stale or obscured',latency:Math.round(clock()-intent.started)});continue;}
  }
+ if(intent.input==='voice-benchmark' && voiceTrial?.id===intent.attempt)voiceTrial.committed=true;
  target.click();
  await nextPaint();
- log({...meta,status:'executed',target:cmd.id,latency:Math.round(clock()-intent.started),actionToPaintMs:Math.round(clock()-decided),speechEndToPaintMs:Number.isFinite(speechEnd)&&intent.input==='speech-final'&&speechEnd>=intent.started-2000?Math.round(clock()-speechEnd):null});
+ log({...meta,status:'executed',target:cmd.id,latency:Math.round(clock()-intent.started),actionToPaintMs:Math.round(clock()-decided),...speechTiming(intent.utterance,clock())});
  }catch(e){log({...meta,status:token.signal.aborted?'superseded':e.message,latency:Math.round(clock()-intent.started)});}
  finally{active=null;}
  }
@@ -86,26 +99,26 @@ function invalidate(){revision++;if(pending)dropped++;pending=null;active?.abort
 function submit(value,input,trial={}){
  invalidate();const intent=value.trim();
  if(!intent || /^(stop|cancel)[.!?]?$/i.test(intent)){ $('result').textContent='Stopped';return; }
- pending={revision,intent,mode:$('mode').value,planner:$('planner').value,started:clock(),input,speechEnd:input==='speech-final'?speechEnd:null,...trial};run();
+ pending={revision,intent,mode:$('mode').value,planner:$('planner').value,started:clock(),input,...trial};run();
 }
 $('form').onsubmit=e=>{e.preventDefault();submit($('intent').value,'text');};
 for(const t of $('targets').querySelectorAll('button')) t.onclick=()=>{$('result').textContent='Opened '+t.textContent};
 $('shuffle').onclick=()=>{const n=$('targets');n.append(n.firstElementChild);bumpLayout();};
 addEventListener('resize',bumpLayout);
 addEventListener('scroll',bumpLayout,{passive:true});
-$('mode').onchange=$('planner').onchange=invalidate;
+$('mode').onchange=$('planner').onchange=()=>{mailbox.clear();invalidate();};
 $('share').onclick=async()=>{
  try{
- media?.getTracks().forEach(t=>t.stop());media=null;latest=null;
+ media?.getTracks().forEach(t=>t.stop());media=null;mailbox.clear();
  const chosen=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{max:30},displaySurface:'browser'},audio:false,preferCurrentTab:true,selfBrowserSurface:'include',surfaceSwitching:'exclude'});
  if(chosen.getVideoTracks()[0].getSettings().displaySurface!=='browser'){chosen.getTracks().forEach(t=>t.stop());throw Error('Pick this browser tab, not a window or your entire screen');}
  const track=chosen.getVideoTracks()[0];
  if(!verifiedTab || track.getCaptureHandle?.()?.handle!==captureTag){
   chosen.getTracks().forEach(t=>t.stop());throw Error('Could not verify the shared tab. In Chrome, choose this Quickframe tab.');
  }
- track.oncapturehandlechange=()=>{if(track.getCaptureHandle?.()?.handle!==captureTag){track.stop();media=null;latest=null;bumpLayout();invalidate();}};
+ track.oncapturehandlechange=()=>{if(track.getCaptureHandle?.()?.handle!==captureTag){track.stop();media=null;mailbox.clear();bumpLayout();invalidate();}};
  media=chosen;feed.srcObject=media;await feed.play();bumpLayout();$('result').textContent='Tab capture on';
- for(const t of media.getTracks()) t.onended=()=>{media=null;latest=null;bumpLayout();invalidate();};
+ for(const t of media.getTracks()) t.onended=()=>{media=null;mailbox.clear();bumpLayout();failVoice('tab capture ended');invalidate();};
  }catch(e){$('result').textContent=e.message;}
 };
 $('mic').onclick=()=>{
@@ -113,17 +126,37 @@ $('mic').onclick=()=>{
  if(!API){$('result').textContent='Voice unavailable in this browser. Use text.';return;}
  if(speech)return;
  const rec=new API();speech=rec;rec.continuous=true;rec.interimResults=true;rec.lang='en-IN';
- rec.onspeechstart=()=>{speechEnd=null;invalidate();};
- rec.onspeechend=()=>{speechEnd=clock();};
+ let utterance=null;
+ function eventTime(e){
+  const n=clock(), t=e?.timeStamp;
+  return Number.isFinite(t)&&t>=0&&t<=n ? t:n;
+ }
+ rec.onspeechstart=e=>{if(speech!==rec)return;utterance={beganAt:eventTime(e)};invalidate();};
+ rec.onspeechend=e=>{if(speech===rec&&utterance)utterance.endedAt=eventTime(e);};
  rec.onresult=e=>{
-  for(let i=e.resultIndex;i<e.results.length;i++){const seg=e.results[i];if(seg.isFinal)submit(seg[0].transcript,'speech-final');else invalidate();}
+  if(speech!==rec)return;
+  for(let i=e.resultIndex;i<e.results.length;i++){
+   const seg=e.results[i];
+   if(!seg.isFinal){invalidate();continue;}
+   const turn=utterance??{};
+   // One final result per measured utterance; do not carry timing to a new result.
+   const timing=turn.finalAt==null?turn:{};
+   timing.finalAt=eventTime(e);
+   if(voiceTrial){
+    if(voiceTrial.submitted || !(timing.beganAt>=voiceTrial.armedAt))continue;
+    voiceTrial.submitted=true;
+    const value=seg[0].transcript;
+    if(!value.trim() || /^(stop|cancel)[.!?]?$/i.test(value.trim())){failVoice('cancelled or empty command');continue;}
+    submit(value,'voice-benchmark',{trial:voiceSession,attempt:voiceTrial.id,expected:voiceTrial.expected,utterance:timing});
+   }else submit(seg[0].transcript,'speech-final',{utterance:timing});
+  }
  };
- rec.onerror=e=>{$('result').textContent='Speech: '+e.error;};
- rec.onend=()=>{speech=null;$('mic').textContent='Start voice'};
+ rec.onerror=e=>{if(speech!==rec)return;failVoice('speech: '+e.error);$('result').textContent='Speech: '+e.error;};
+ rec.onend=()=>{if(speech!==rec)return;if(!voiceTrial?.submitted)failVoice('recognition ended');speech=null;$('mic').textContent='Start voice'};
  try{rec.start();$('mic').textContent='Voice listening';}catch(e){speech=null;$('result').textContent=e.message;}
 };
-$('halt').onclick=()=>{if(suite) suite.stopped=true; invalidate();speech?.abort();media?.getTracks().forEach(t=>t.stop());media=null;latest=null;bumpLayout();$('result').textContent='Stopped';};
-$('download').onclick=()=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([JSON.stringify({version:3,counters:{frames,requests,dropped},suites:[...new Set(rows.filter(r=>r.input==='benchmark').map(r=>r.trial))].map(trial=>{const batch=rows.filter(r=>r.trial===trial);return {trial,planner:batch[0].planner,cohorts:aggregate(batch)};}),runs:rows},null,2)],{type:'application/json'}));a.href=u;a.download='quickframe-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+$('halt').onclick=()=>{if(suite) suite.stopped=true; failVoice('stopped'); invalidate();speech?.abort();media?.getTracks().forEach(t=>t.stop());media=null;mailbox.clear();bumpLayout();$('result').textContent='Stopped';};
+$('download').onclick=()=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([JSON.stringify({version:4,voiceSuites:[...new Set(rows.filter(r=>r.input==='voice-benchmark').map(r=>r.trial))].map(trial=>({trial,cohorts:voiceSummary(rows.filter(r=>r.trial===trial))})),counters:{frames,requests,dropped,unreadFramesOverwritten:mailbox.overwritten},suites:[...new Set(rows.filter(r=>r.input==='benchmark').map(r=>r.trial))].map(trial=>{const batch=rows.filter(r=>r.trial===trial);return {trial,planner:batch[0].planner,cohorts:aggregate(batch)};}),runs:rows},null,2)],{type:'application/json'}));a.href=u;a.download='quickframe-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 
 function aggregate(records){
  return ['sequential','concurrent'].map(mode=>{
@@ -135,13 +168,13 @@ function aggregate(records){
 }
 const delay=(ms)=>new Promise(r=>setTimeout(r,ms));
 if($('bench')) $('bench').onclick=async()=>{
- if(busy||suite)return;
+ if(busy||suite||voiceTrial)return;
  if(speech){$('suiteStatus').textContent='Stop voice first, then restart tab sharing if needed.';return;}
  const planner=$('planner').value,original=$('mode').value,count=Number($('pairs').value);
  if(planner!=='local'&&!media){$('suiteStatus').textContent='Share this tab before using the live model.';return;}
  if(planner==='openai'&&!confirm('Run '+(2*count)+' demo requests using your OpenAI API key? This may incur API charges.'))return;
  const id=crypto.randomUUID();suite={stopped:false};
- const disabled=['bench','mode','planner','pairs','mic','share','shuffle','intent'].map($);
+ const disabled=['bench','mode','planner','pairs','mic','share','shuffle','intent','formRun','voiceArm','voiceReset'].map($);
  disabled.forEach(el=>el.disabled=true);
  try{
   outer: for(let i=0;i<count;i++){
@@ -160,3 +193,37 @@ if($('bench')) $('bench').onclick=async()=>{
   $('metrics').textContent=JSON.stringify({planner,input:'typed benchmark (not voice)',cohorts:aggregate(records)},null,2);
  }finally{ disabled.forEach(el=>el.disabled=false);$('mode').value=original;suite=null; }
 };
+
+function nextVoiceTrial(){
+ const pair=Math.floor(voiceIndex/2);
+ return {expected:['amber','mint','coral'][pair%3],mode:(voiceIndex+pair)%2===0?'sequential':'concurrent'};
+}
+function voicePrompt(){
+ const {mode,expected}=nextVoiceTrial();
+ $('voiceNext').textContent='Next: '+mode+' · say “open '+expected+'”';
+ for(const id of ['voiceArm','voiceReset','mode','planner','bench','share','shuffle','intent','formRun'])
+  $(id).disabled=Boolean(voiceTrial);
+}
+function failVoice(reason){
+ if(!voiceTrial||voiceTrial.committed)return;
+ const {id,expected,mode}=voiceTrial;
+ invalidate();
+ log({input:'voice-benchmark',trial:voiceSession,attempt:id,expected,mode,planner:'vision',status:reason});
+}
+$('voiceArm').onclick=()=>{
+ if(!speech||!media||$('planner').value!=='vision'){
+  $('voiceStatus').textContent='Select Local screen model, share this tab, and start voice first.';return;
+ }
+ if(busy||suite||voiceTrial)return;
+ const next=nextVoiceTrial();
+ $('mode').value=next.mode;
+ voiceTrial={...next,armedAt:clock(),id:crypto.randomUUID(),timeout:setTimeout(()=>failVoice('no usable speech result in 10 s'),10000)};
+ voicePrompt();
+ $('voiceStatus').textContent='Listening for “open '+next.expected+'”…';
+};
+$('voiceReset').onclick=()=>{
+ if(voiceTrial||suite||busy)return;
+ voiceIndex=0;voiceSession=crypto.randomUUID();
+ $('voiceReport').textContent='';$('voiceStatus').textContent='New session. Earlier trials stay in the download.';voicePrompt();
+};
+voicePrompt();
