@@ -1,0 +1,9 @@
+PASS: local runtime with DOM doubles in both modes; rejects stale layout, superseded intent, and stop.
+PASS: 12 executed paired trials with the same local fixture, 6 correct in each mode.
+sequential p50/p95 103/104 ms (Node, DOM doubles, synthetic 100 ms planner)
+concurrent p50/p95 102/106 ms (Node, DOM doubles, synthetic 100 ms planner)
+PASS: real Chromium smoke tests in both modes, including stale target/intent, stop, download, and viewport.
+PASS: real Chromium with controlled MediaStream inputs. 60 correct actions in 60 paired trials; one injected recognized-speech event also moved the correct target.
+NOT VERIFIED: live tab-sharing approval in standard desktop Chrome and live microphone recognition. The cloud headless browser reports tab capture is not supported. No end-to-end voice-latency claim.
+
+V3.1: Node syntax and model/runtime checks passed. Windows Chrome manual tab-consent and voice checks and paired benchmark are documented in DEMO-AND-FINDINGS.md.

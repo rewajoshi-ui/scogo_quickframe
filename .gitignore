@@ -1,0 +1,9 @@
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+quickframe-results*.json
+playwright-report/
+test-results/
