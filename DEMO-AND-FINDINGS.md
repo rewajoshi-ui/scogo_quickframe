@@ -1,27 +1,47 @@
-# Quickframe demo and findings
+# Quickframe: what it does and how to explain it
 
-## Windows Chrome verification (v3.1)
+Quickframe is a browser-tab computer-use agent. You say something like “pick salmon.” Browser speech recognition turns your voice into text. A small model classifies the request as the coral target. The visual model finds coral-colored pixels in the shared tab and locates the target from them. If the screen or request changed while it was working, Quickframe refuses to click.
 
-The Chrome tab picker was exercised on Windows. With the local screen model selected and only the Quickframe tab shared, the user opened Mint with a typed command. After resetting the site's microphone permissions, two live voice commands opened Coral and Amber without a manual click. The app logged 15 ms and 14 ms respectively **from final speech transcript to the page update**. Five other finalized speech results took no action. The speech-end timestamp was unavailable for both successful voice commands. These observations verify functionality, not sub-second speech-to-action or live speech accuracy.
+## What the challenge is really testing
 
-### Paired benchmark on a real shared tab
+The same local model runs in both modes:
 
-The same local screen model and set of scripted text commands were used in both modes. The viewport was kept in the foreground with the colored targets and benchmark controls visible. The 30-pair rerun yielded:
+| Sequential | Concurrent |
+| --- | --- |
+| Wait for a final instruction, then wait for a fresh frame, run the model, then act. | Sample the screen while waiting for speech. When the instruction is ready, use the newest usable frame, run the same model, then act. |
+| Nothing to process when idle. | Replaces the previous frame instead of queueing, so slow inference doesn't process old screenshots. |
 
-| Pipeline | Correct | Median | p95 |
-| --- | ---: | ---: | ---: |
-| Sequential | 30/30 | 35 ms | 61 ms |
-| Concurrent | 30/30 | 9 ms | 17 ms |
+Before it acts, the app checks the current speech revision, layout revision, and target bounds again. It also checks that the live element at the inferred point is still the allowed button. Interim speech can cancel an earlier instruction but can't cause a click. The cloud planner is optional; frames aren't sent to it at idle.
 
-Median post-command latency was about 74% lower in this run. No cloud planner requests were made. Speech recognition was off for the benchmark. These are app command-to-page-update timings, not end-to-end voice timings.
+## What to show in a demo
 
-The first run had only 11/30 successful actions per mode. Most unsuccessful attempts did nothing, and one concurrent trial had no usable tab capture. Keeping the demo foregrounded and the buttons in view preceded the clean rerun; the initial misses were not individually diagnosed. This is a single controlled workspace with three targets, not evidence of general desktop performance.
+1. Run the app. Select **Local screen model (no API key)**.
+2. Click **Share this tab**, select the **Quickframe** tab only, and give Chrome permission. Keep the colored buttons visible. Type **open mint**, click **Run**, and look for **Opened Mint**.
+3. Click **Start voice**, give Chrome microphone permission, and say **pick salmon**. Look for **Opened Coral**. Depending on the browser, speech recognition may use its online provider; the visual model itself runs in your browser.
+4. Click **Stop / clear** to stop microphone and tab capture. Share the tab again before starting the paired benchmark. Run it in the local screen model and download the log. That automated benchmark uses typed commands and real screen input when run this way; it is not a microphone benchmark.
+5. For a live speech benchmark, alternate the pipeline modes and speak the same commands. Use a screen recording with audio to measure from the last spoken sound to the first visible action. Keep recordings off the repo unless you've reviewed them for private content.
 
-### Reproduce or record the demo
+## A short explanation to say aloud
 
-1. Run `python server.py` and open `http://127.0.0.1:8000` in Chrome. In Planner, choose **Local screen model (no API key)**.
-2. Select **Share this tab** and allow only **This Tab** (Quickframe). Wait for **Tab capture on**. With all targets visible, click **Start voice**, allow the mic, and say “open amber” while keeping your hands off the targets.
-3. Select **Stop / clear**, then share only the Quickframe tab again. Leave voice off. If needed, zoom out until the three targets and the benchmark controls are visible together.
-4. Select 30 pairs and click **Run paired benchmark**. Keep the page foregrounded and avoid scrolling while it runs. Download the JSON after **Done. 60 attempts**. Review exported data before sharing.
+“I built Quickframe to test whether an agent can be faster without changing its model. In sequential mode it starts looking after I finish giving the command. In concurrent mode it already has a recent frame, so it can start deciding immediately. Both use the same classifier and screen model. Before acting, I check that the intent and target are still current, because a faster wrong click isn’t a win. I measure from the same starting point in both modes and report correct actions and failures separately.”
 
-Suggested explanation: “Both pipelines use the same model. Sequential waits for a fresh frame after the command arrives. Concurrent already has the latest frame available. It sped up the app’s response in this benchmark without changing which buttons were clicked. The speech demo proves the microphone-to-action loop works, but the benchmark doesn't include speech recognition time.”
+## How to read the results
+
+- **browser-media-results.json**: measured in real Chromium with synthetic video frames, fixed commands, and an injected speech transcript for one integration check. No microphone or desktop screen permission was exercised. The paired timing starts when the typed instruction is available.
+- **model-compute-results.json**: measured compute time of the local classifier and pixel locator over synthetic images. This excludes everything before and after inference.
+- **benchmark-simulated.json**: a theoretical frame-wait calculation from the original fixture. It is not an observed runtime result.
+- **Live voice-to-action**: not yet measured. Don't claim the entire voice path is under one second until the actual audio and screen demo is checked.
+
+## Follow-up: live voice timing and frame pressure
+
+This branch adds a separate **Live voice timing** panel. It does not change the submitted v3.1 measurements.
+
+1. In Windows Chrome, choose **Local screen model (no API key)**, share **This Tab**, and click **Start voice**. Zoom out or use a large viewport so all three targets remain visible throughout.
+2. Click **Arm next trial**, then speak exactly the prompted phrase once. Don't click a target or start speaking before the control is armed. Repeat for at least 12 trials (6 per pipeline); each pair uses the same phrase and the order alternates. For a longer run, use 60 trials.
+3. Export the JSON. Compare correct/attempted, the count of missing speech boundaries, count below 1,000 ms, median and p95. The exported **voiceSuites** report is separate from the typed **suites** report. A failed or timed-out trial stays in the denominator.
+
+The clock starts at Chrome's reported `speechend` timestamp and ends at a two-animation-frame proxy for the page update. This includes time between that event and receipt of the final transcript if the browser reports the boundary first. Browser speech-end detection and display refresh are not guaranteed to match the exact moment a person stopped speaking or saw the update. Missing speech-end events are not replaced with transcript timestamps. If events arrive too late to measure the trial they remain missing; for physical verification, record synced microphone audio and screen video externally and compare the last speech sound to the first frame showing the update. No new physical microphone latency measurements are claimed here.
+
+The frame mailbox test intentionally gives a 2 FPS consumer a 30 FPS producer on a simulated clock. It verifies that the shared, production buffer never holds more than one frame and that all 20 reads use the newest offered frame, replacing 280 unread frames without building a backlog. This is a scheduling stress test, not a live FPS or latency measurement. The live demo limits sampling separately and only runs its planner on a command.
+
+Using WebRTC between two endpoints or adding server-side prompt caching would not speed up this single-tab, local-planner test by itself. WebRTC transport, cloud connection/caching optimizations, and streamed model actions are not included. The current browser backend commits only finalized speech; interim speech can invalidate pending work and is never itself permission to click.

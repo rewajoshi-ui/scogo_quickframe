@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-const ids='feed mode planner share mic halt form intent targets result shuffle metrics download bench pairs suiteStatus'.split(' ');
+const ids='feed mode planner share mic halt form intent targets result shuffle metrics download bench pairs suiteStatus formRun voiceArm voiceNext voiceReset voiceStatus voiceReport'.split(' ');
 const els=Object.fromEntries(ids.map(id=>[id,{id,value:'',textContent:''}]));
 const buttons=['amber','mint','coral'].map((id,i)=>({id,textContent:id[0].toUpperCase()+id.slice(1),getBoundingClientRect:()=>({x:i*100,y:0,width:90,height:30}),click(){this.onclick();}}));
 for(const b of buttons)els[b.id]=b;
