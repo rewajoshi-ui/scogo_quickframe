@@ -2,6 +2,10 @@
 
 Quickframe is a browser-tab voice-and-screen agent built for the Scogo AI engineering challenge. It locates and clicks three allowed targets in its own Chrome tab. It is not a general desktop agent.
 
+## New: IT support workflow demo
+
+Try the [IT service-desk lab](SUPPORT-DEMO.md) at `http://127.0.0.1:8000/support.html` for a realistic, fictional incident queue. Voice commands can filter status, search issue categories and inspect ticket details. The original color lab and its measured results remain intact. The service desk uses a separately documented local grammar/pixel planner with the same concurrent and sequential pipeline infrastructure. Its controlled synthetic-browser benchmark passed all 20 attempts; a real microphone measurement is still pending.
+
 ## Quick start
 
 1. In the project folder, run `python server.py` (or `python3 server.py`), then open http://127.0.0.1:8000/ in desktop Chrome. Windows users can also run `RUN-WINDOWS.cmd`.
