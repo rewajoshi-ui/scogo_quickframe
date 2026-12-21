@@ -1,3 +1,5 @@
+import {setupSupport} from './support_workspace.mjs';
+import {planSupport,applySupport} from './support_model.mjs';
 import {FrameMailbox} from './frame_mailbox.mjs';
 import {speechTiming,voiceSummary} from './voice_timing.mjs';
 import {planLocalVision} from './local_model.mjs';
@@ -14,9 +16,12 @@ if(verifiedTab) navigator.mediaDevices.setCaptureHandleConfig({handle:captureTag
 const clock=()=>performance.now();
 let layoutChangedAt=-Infinity;
 function bumpLayout(){layout++;layoutChangedAt=clock();mailbox.clear();}
+const support=location.pathname==='/support.html'?setupSupport($,bumpLayout):null;
+const options=support?.commands??[
+{ id:'amber',prompt:'open amber'},{id:'mint',prompt:'open mint'},{id:'coral',prompt:'open coral'}];
 const state=()=>({time:clock(),revision,layout,controls:[...$('targets').querySelectorAll('button')].map(b=>{
- const r=b.getBoundingClientRect();return {id:b.id,label:b.textContent,aliases:[b.id,'open '+b.id,'click '+b.id],rect:[r.x,r.y,r.width,r.height]};
-})});
+ const r=b.getBoundingClientRect();return {id:b.id,label:b.textContent,aliases:support?support.aliases(b.id):[b.id,'open '+b.id,'click '+b.id],rect:[r.x,r.y,r.width,r.height]};
+}).filter(t=>t.rect[2]>0&&t.rect[3]>0)});
 function drawFrame(){
  if(feed.readyState<2 || !feed.videoWidth || clock()-layoutChangedAt<65) return null;
  const w=Math.min(feed.videoWidth,768), h=Math.round(w*feed.videoHeight/feed.videoWidth);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
@@ -47,7 +52,7 @@ async function plan(s,signal){
  if(s.planner==='local') { await new Promise(r=>setTimeout(r,100));return chooseCommand(s); }
  if(s.planner==='vision'){
   if(!s.image)throw Error('Share the Quickframe tab first');
-  return planLocalVision(s);
+  return support?planSupport(s):planLocalVision(s);
  }
  requests++;
  const response=await fetch('/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:s.frame,intent:s.intent,controls:s.controls.map(({id,label})=>({id,label}))}),signal});
@@ -82,6 +87,8 @@ async function run(){
  if(!fail && intent.expected && cmd.id!==intent.expected){log({...meta,status:'wrong target',target:cmd.id,latency:Math.round(clock()-intent.started)});continue;}
  if(fail){log({...meta,status:fail,latency:Math.round(clock()-intent.started)});continue;}
  const target=$(cmd.id);
+ const expectedState=support?applySupport(support.snapshot(),cmd.id):null;
+ if(support&&!expectedState){log({...meta,status:'unavailable action',latency:Math.round(clock()-intent.started)});continue;}
  if(s.planner==='vision'){
   const front = document.elementFromPoint(cmd.x,cmd.y)?.closest('#targets button');
   if(front!==target || target.id!==cmd.label){log({...meta,status:'screen point is stale or obscured',latency:Math.round(clock()-intent.started)});continue;}
@@ -89,6 +96,7 @@ async function run(){
  if(intent.input==='voice-benchmark' && voiceTrial?.id===intent.attempt)voiceTrial.committed=true;
  target.click();
  await nextPaint();
+ if(support&&JSON.stringify(expectedState)!==JSON.stringify(support.snapshot())){log({...meta,status:'postcondition failed',latency:Math.round(clock()-intent.started)});continue;}
  log({...meta,status:'executed',target:cmd.id,latency:Math.round(clock()-intent.started),actionToPaintMs:Math.round(clock()-decided),...speechTiming(intent.utterance,clock())});
  }catch(e){log({...meta,status:token.signal.aborted?'superseded':e.message,latency:Math.round(clock()-intent.started)});}
  finally{active=null;}
@@ -102,8 +110,8 @@ function submit(value,input,trial={}){
  pending={revision,intent,mode:$('mode').value,planner:$('planner').value,started:clock(),input,...trial};run();
 }
 $('form').onsubmit=e=>{e.preventDefault();submit($('intent').value,'text');};
-for(const t of $('targets').querySelectorAll('button')) t.onclick=()=>{$('result').textContent='Opened '+t.textContent};
-$('shuffle').onclick=()=>{const n=$('targets');n.append(n.firstElementChild);bumpLayout();};
+if(!support)for(const t of $('targets').querySelectorAll('button')) t.onclick=()=>{$('result').textContent='Opened '+t.textContent};
+$('shuffle').onclick=()=>{if(support){support.shuffled();return;}const n=$('targets');n.append(n.firstElementChild);bumpLayout();};
 addEventListener('resize',bumpLayout);
 addEventListener('scroll',bumpLayout,{passive:true});
 $('mode').onchange=$('planner').onchange=()=>{mailbox.clear();invalidate();};
@@ -156,7 +164,7 @@ $('mic').onclick=()=>{
  try{rec.start();$('mic').textContent='Voice listening';}catch(e){speech=null;$('result').textContent=e.message;}
 };
 $('halt').onclick=()=>{if(suite) suite.stopped=true; failVoice('stopped'); invalidate();speech?.abort();media?.getTracks().forEach(t=>t.stop());media=null;mailbox.clear();bumpLayout();$('result').textContent='Stopped';};
-$('download').onclick=()=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([JSON.stringify({version:4,voiceSuites:[...new Set(rows.filter(r=>r.input==='voice-benchmark').map(r=>r.trial))].map(trial=>({trial,cohorts:voiceSummary(rows.filter(r=>r.trial===trial))})),counters:{frames,requests,dropped,unreadFramesOverwritten:mailbox.overwritten},suites:[...new Set(rows.filter(r=>r.input==='benchmark').map(r=>r.trial))].map(trial=>{const batch=rows.filter(r=>r.trial===trial);return {trial,planner:batch[0].planner,cohorts:aggregate(batch)};}),runs:rows},null,2)],{type:'application/json'}));a.href=u;a.download='quickframe-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+$('download').onclick=()=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([JSON.stringify({version:4,workspace:support?'support':'colors',voiceSuites:[...new Set(rows.filter(r=>r.input==='voice-benchmark').map(r=>r.trial))].map(trial=>({trial,cohorts:voiceSummary(rows.filter(r=>r.trial===trial))})),counters:{frames,requests,dropped,unreadFramesOverwritten:mailbox.overwritten},suites:[...new Set(rows.filter(r=>r.input==='benchmark').map(r=>r.trial))].map(trial=>{const batch=rows.filter(r=>r.trial===trial);return {trial,planner:batch[0].planner,cohorts:aggregate(batch)};}),runs:rows},null,2)],{type:'application/json'}));a.href=u;a.download='quickframe-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 
 function aggregate(records){
  return ['sequential','concurrent'].map(mode=>{
@@ -182,9 +190,10 @@ if($('bench')) $('bench').onclick=async()=>{
     if(suite.stopped)break outer;
     $('mode').value=mode;await delay(145);
     if(suite.stopped)break outer;
-    const expected=['mint','coral','amber'][i%3];
+    const option=support?options[i%options.length]:options[[1,2,0][i%3]];const expected=option.id;
+    if(support){support.reset();await delay(145);}
     $('suiteStatus').textContent='Pair '+(i+1)+' of '+count+': '+mode;
-    submit('open '+expected,'benchmark',{trial:id,expected});
+    submit(option.prompt,'benchmark',{trial:id,expected});
     while(busy)await delay(25);
    }
   }
@@ -196,11 +205,11 @@ if($('bench')) $('bench').onclick=async()=>{
 
 function nextVoiceTrial(){
  const pair=Math.floor(voiceIndex/2);
- return {expected:['amber','mint','coral'][pair%3],mode:(voiceIndex+pair)%2===0?'sequential':'concurrent'};
+ return {expected:options[pair%options.length].id,prompt:options[pair%options.length].prompt,mode:(voiceIndex+pair)%2===0?'sequential':'concurrent'};
 }
 function voicePrompt(){
- const {mode,expected}=nextVoiceTrial();
- $('voiceNext').textContent='Next: '+mode+' · say “open '+expected+'”';
+ const {mode,prompt}=nextVoiceTrial();
+ $('voiceNext').textContent='Next: '+mode+' · say “'+prompt+'”';
  for(const id of ['voiceArm','voiceReset','mode','planner','bench','share','shuffle','intent','formRun'])
   $(id).disabled=Boolean(voiceTrial);
 }
@@ -217,9 +226,10 @@ $('voiceArm').onclick=()=>{
  if(busy||suite||voiceTrial)return;
  const next=nextVoiceTrial();
  $('mode').value=next.mode;
+ if(support)support.reset();
  voiceTrial={...next,armedAt:clock(),id:crypto.randomUUID(),timeout:setTimeout(()=>failVoice('no usable speech result in 10 s'),10000)};
  voicePrompt();
- $('voiceStatus').textContent='Listening for “open '+next.expected+'”…';
+ $('voiceStatus').textContent='Listening for “'+next.prompt+'”…';
 };
 $('voiceReset').onclick=()=>{
  if(voiceTrial||suite||busy)return;
